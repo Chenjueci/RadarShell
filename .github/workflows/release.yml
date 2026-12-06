@@ -1,0 +1,79 @@
+name: release-ipa
+
+# 打 tag（例如 v1.0）时自动编译并把 ipa 挂到 GitHub Release，
+# 手机 Safari 打开 Release 页面就能直接下载，配合 TrollStore 最省事。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 定位工程目录
+        id: locate
+        run: |
+          set -euo pipefail
+          if [ -f ios-shell/project.yml ]; then
+            echo "dir=ios-shell" >> "$GITHUB_OUTPUT"
+          elif [ -f project.yml ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          else
+            echo "找不到 project.yml（既不在仓库根，也不在 ios-shell/）" >&2
+            exit 1
+          fi
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成工程
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          set -euo pipefail
+          plutil -lint Resources/Info.plist
+          xcodegen generate
+          xcodebuild -list -project RadarShell.xcodeproj
+
+      - name: 编译（无签名）
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild \
+            -project RadarShell.xcodeproj \
+            -scheme RadarShell \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/RadarShell.xcarchive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            archive 2>&1 | tee build/xcodebuild.log
+          test -d build/RadarShell.xcarchive/Products/Applications/RadarShell.app
+
+      - name: 打包 IPA
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          set -euo pipefail
+          rm -rf build/Payload build/RadarShell.ipa
+          mkdir -p build/Payload
+          cp -R build/RadarShell.xcarchive/Products/Applications/RadarShell.app build/Payload/
+          (cd build && zip -qry RadarShell.ipa Payload)
+          ls -lh build/RadarShell.ipa
+
+      - name: 发布到 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.locate.outputs.dir }}/build/RadarShell.ipa
+          body: |
+            RadarShell 未签名 IPA（TrollStore 直接装；Sideloadly / AltStore / ESign 需重签）。
+            首次启动请允许「本地网络」，地址填 http://<PC内网IP>:8787/?token=xxxx。
+          generate_release_notes: true
